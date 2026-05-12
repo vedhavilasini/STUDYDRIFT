@@ -1,6 +1,9 @@
+import os
 import pandas as pd
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import shap
+import joblib
 
 from sklearn.model_selection import train_test_split
 from sklearn.ensemble import RandomForestClassifier
@@ -25,9 +28,7 @@ print(df.head())
 # -----------------------------------
 
 X = df.drop(columns=["dropout"])
-
 X = X.drop(columns=["id_student"], errors="ignore")
-
 y = df["dropout"]
 
 # -----------------------------------
@@ -35,8 +36,7 @@ y = df["dropout"]
 # -----------------------------------
 
 X_train, X_test, y_train, y_test = train_test_split(
-    X,
-    y,
+    X, y,
     test_size=0.2,
     random_state=42,
     stratify=y
@@ -58,7 +58,6 @@ model.fit(X_train, y_train)
 # -----------------------------------
 
 y_pred = model.predict(X_test)
-
 y_prob = model.predict_proba(X_test)[:, 1]
 
 # -----------------------------------
@@ -66,7 +65,6 @@ y_prob = model.predict_proba(X_test)[:, 1]
 # -----------------------------------
 
 accuracy = accuracy_score(y_test, y_pred)
-
 auc = roc_auc_score(y_test, y_prob)
 
 print("\nRANDOM FOREST RESULTS")
@@ -96,46 +94,55 @@ importance_df = importance_df.sort_values(
 print("\nFEATURE IMPORTANCE")
 print(importance_df)
 
-# -----------------------------------
-# FEATURE IMPORTANCE GRAPH
-# -----------------------------------
-
 plt.figure(figsize=(10, 6))
-
-plt.barh(
-    importance_df["Feature"],
-    importance_df["Importance"]
-)
-
+plt.barh(importance_df["Feature"], importance_df["Importance"])
 plt.xlabel("Importance")
 plt.ylabel("Feature")
-
 plt.title("Random Forest Feature Importance")
-
 plt.tight_layout()
-
 plt.savefig("data/feature_importance.png")
+plt.close()
 
 print("\nFeature importance graph saved!")
 
 # -----------------------------------
-# SHAP EXPLAINABILITY
+# SAVE MODEL + FEATURE NAMES (always runs)
 # -----------------------------------
 
-explainer = shap.TreeExplainer(model)
+os.makedirs("model", exist_ok=True)
 
-shap_values = explainer.shap_values(X_test)
+joblib.dump(model, "model/random_forest_model.pkl")
+print("\nModel saved to model/random_forest_model.pkl")
 
-print("\nGenerating SHAP summary plot...")
+joblib.dump(list(X.columns), "model/feature_names.pkl")
+print("Feature names saved to model/feature_names.pkl")
 
-shap.summary_plot(
-    shap_values[1],
-    X_test,
-    show=False
-)
+# -----------------------------------
+# SHAP EXPLAINABILITY (optional - skip if it fails)
+# -----------------------------------
 
-plt.tight_layout()
+print("\nAttempting SHAP summary plot...")
 
-plt.savefig("data/shap_summary.png")
+try:
+    import shap
 
-print("SHAP summary plot saved!")
+    X_explain = X_test.sample(n=50, random_state=42)
+
+    explainer = shap.TreeExplainer(model)
+    shap_values = explainer.shap_values(X_explain)
+
+    if isinstance(shap_values, list):
+        shap_plot_values = shap_values[1]
+    else:
+        shap_plot_values = shap_values[:, :, 1]
+
+    shap.summary_plot(shap_plot_values, X_explain, show=False)
+    plt.tight_layout()
+    plt.savefig("data/shap_summary.png")
+    plt.close()
+
+    print("SHAP summary plot saved!")
+
+except Exception as e:
+    print(f"SHAP skipped (error: {e})")
+    print("Model and features are still saved. SHAP is optional.")
