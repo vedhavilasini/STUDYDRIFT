@@ -1,6 +1,8 @@
 import pandas as pd
 import matplotlib.pyplot as plt
 
+from project_paths import DATA_DIR
+
 from sklearn.model_selection import train_test_split
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
@@ -12,17 +14,21 @@ from sklearn.metrics import (
     ConfusionMatrixDisplay
 )
 
+
 # -----------------------------------
 # LOAD DATA
 # -----------------------------------
 
-df = pd.read_csv("data/mabd_final_dataset.csv")
+df = pd.read_csv(
+    DATA_DIR / "mabd_final_dataset.csv"
+)
 
 X = df.drop(columns=["dropout"])
 
 X = X.drop(columns=["id_student"], errors="ignore")
 
 y = df["dropout"]
+
 
 # -----------------------------------
 # SPLIT DATA
@@ -35,6 +41,7 @@ X_train, X_test, y_train, y_test = train_test_split(
     random_state=42,
     stratify=y
 )
+
 
 # -----------------------------------
 # TRAIN MODELS
@@ -51,6 +58,7 @@ lr_model.fit(X_train, y_train)
 
 rf_model.fit(X_train, y_train)
 
+
 # -----------------------------------
 # PREDICTIONS
 # -----------------------------------
@@ -58,6 +66,7 @@ rf_model.fit(X_train, y_train)
 lr_probs = lr_model.predict_proba(X_test)[:, 1]
 
 rf_probs = rf_model.predict_proba(X_test)[:, 1]
+
 
 # -----------------------------------
 # ROC CURVE
@@ -100,9 +109,10 @@ plt.legend()
 
 plt.tight_layout()
 
-plt.savefig("data/roc_curve.png")
+plt.savefig(DATA_DIR / "roc_curve.png")
 
 print("ROC curve saved!")
+
 
 # -----------------------------------
 # CONFUSION MATRIX
@@ -125,9 +135,10 @@ plt.title("Random Forest Confusion Matrix")
 
 plt.tight_layout()
 
-plt.savefig("data/confusion_matrix.png")
+plt.savefig(DATA_DIR / "confusion_matrix.png")
 
 print("Confusion matrix saved!")
+
 
 # -----------------------------------
 # FEATURE IMPORTANCE
@@ -156,9 +167,10 @@ plt.title("MABD Feature Importance")
 
 plt.tight_layout()
 
-plt.savefig("data/final_feature_importance.png")
+plt.savefig(DATA_DIR / "final_feature_importance.png")
 
 print("Feature importance graph saved!")
+
 
 # -----------------------------------
 # MODEL COMPARISON GRAPH
@@ -187,9 +199,10 @@ plt.title("Model Comparison")
 
 plt.tight_layout()
 
-plt.savefig("data/model_comparison.png")
+plt.savefig(DATA_DIR / "model_comparison.png")
 
 print("Model comparison graph saved!")
+
 
 # -----------------------------------
 # FINAL RESULTS TABLE
@@ -204,7 +217,7 @@ print("\nFINAL RESULTS")
 print(results_df)
 
 results_df.to_csv(
-    "data/final_results_table.csv",
+    DATA_DIR / "final_results_table.csv",
     index=False
 )
 

@@ -1,8 +1,11 @@
+
 import pandas as pd
 
+from project_paths import DATA_DIR
+
 # Load datasets
-student_assessment = pd.read_csv("data/studentAssessment.csv")
-assessments = pd.read_csv("data/assessments.csv")
+student_assessment = pd.read_csv(DATA_DIR / "studentAssessment.csv")
+assessments = pd.read_csv(DATA_DIR / "assessments.csv")
 
 # Merge datasets
 merged = pd.merge(
@@ -91,7 +94,7 @@ print(academic_features.head())
 
 # Save dataset
 academic_features.to_csv(
-    "data/academic_features.csv",
+    DATA_DIR / "academic_features.csv",
     index=False
 )
 

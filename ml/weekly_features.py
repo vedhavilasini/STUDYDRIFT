@@ -1,7 +1,10 @@
+
 import pandas as pd
 
+from project_paths import DATA_DIR
+
 # Load dataset
-student_vle = pd.read_csv("data/studentVle.csv")
+student_vle = pd.read_csv(DATA_DIR / "studentVle.csv")
 
 # Show first rows
 print("\nORIGINAL DATA")
@@ -17,6 +20,7 @@ weekly_clicks = (
     .sum()
     .reset_index()
 )
+
 # Active days per week
 active_days = (
     student_vle
@@ -38,7 +42,10 @@ print("\nFINAL WEEKLY FEATURES")
 print(weekly_features.head())
 
 # Save updated dataset
-weekly_features.to_csv("data/weekly_features.csv", index=False)
+weekly_features.to_csv(
+    DATA_DIR / "weekly_features.csv",
+    index=False
+)
 
 print("\nweekly_features.csv saved successfully!")
 
@@ -50,6 +57,9 @@ print("\nWEEKLY FEATURES")
 print(weekly_clicks.head())
 
 # Save dataset
-weekly_clicks.to_csv("data/weekly_clicks.csv", index=False)
+weekly_clicks.to_csv(
+    DATA_DIR / "weekly_clicks.csv",
+    index=False
+)
 
 print("\nweekly_clicks.csv saved successfully!")

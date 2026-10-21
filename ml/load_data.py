@@ -1,11 +1,14 @@
+
 import pandas as pd
 
+from project_paths import DATA_DIR
+
 # Load datasets
-student_vle = pd.read_csv("data/studentVle.csv")
-student_info = pd.read_csv("data/studentInfo.csv")
-student_assessment = pd.read_csv("data/studentAssessment.csv")
-assessments = pd.read_csv("data/assessments.csv")
-student_registration = pd.read_csv("data/studentRegistration.csv")
+student_vle = pd.read_csv(DATA_DIR / "studentVle.csv")
+student_info = pd.read_csv(DATA_DIR / "studentInfo.csv")
+student_assessment = pd.read_csv(DATA_DIR / "studentAssessment.csv")
+assessments = pd.read_csv(DATA_DIR / "assessments.csv")
+student_registration = pd.read_csv(DATA_DIR / "studentRegistration.csv")
 
 # Print first rows
 print("\nSTUDENT VLE")

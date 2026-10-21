@@ -1,6 +1,8 @@
-import os
+
 import pandas as pd
 import matplotlib
+
+from project_paths import DATA_DIR, MODEL_DIR
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import joblib
@@ -18,7 +20,13 @@ from sklearn.metrics import (
 # LOAD DATASET
 # -----------------------------------
 
-df = pd.read_csv("data/mabd_final_dataset.csv")
+if (MODEL_DIR / "random_forest_model.pkl").exists() and os.environ.get("ALLOW_MODEL_OVERWRITE") != "1":
+    raise SystemExit(
+        "Refusing to run: model/random_forest_model.pkl already exists and would be "
+        "overwritten. Set ALLOW_MODEL_OVERWRITE=1 only if the team approved retraining."
+    )
+
+df = pd.read_csv(DATA_DIR / "mabd_final_dataset.csv")
 
 print("\nDATASET PREVIEW")
 print(df.head())
@@ -100,7 +108,7 @@ plt.xlabel("Importance")
 plt.ylabel("Feature")
 plt.title("Random Forest Feature Importance")
 plt.tight_layout()
-plt.savefig("data/feature_importance.png")
+plt.savefig(DATA_DIR / "feature_importance.png")
 plt.close()
 
 print("\nFeature importance graph saved!")
@@ -109,12 +117,12 @@ print("\nFeature importance graph saved!")
 # SAVE MODEL + FEATURE NAMES (always runs)
 # -----------------------------------
 
-os.makedirs("model", exist_ok=True)
+MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
-joblib.dump(model, "model/random_forest_model.pkl")
+joblib.dump(model, MODEL_DIR / "random_forest_model.pkl")
 print("\nModel saved to model/random_forest_model.pkl")
 
-joblib.dump(list(X.columns), "model/feature_names.pkl")
+joblib.dump(list(X.columns), MODEL_DIR / "feature_names.pkl")
 print("Feature names saved to model/feature_names.pkl")
 
 # -----------------------------------
@@ -138,7 +146,7 @@ try:
 
     shap.summary_plot(shap_plot_values, X_explain, show=False)
     plt.tight_layout()
-    plt.savefig("data/shap_summary.png")
+    plt.savefig(DATA_DIR / "shap_summary.png")
     plt.close()
 
     print("SHAP summary plot saved!")

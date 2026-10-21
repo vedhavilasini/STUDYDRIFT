@@ -39,8 +39,26 @@ import {
   useLocation,
   useParams,
 } from 'react-router-dom'
-import { getHealth, getStudents, predictStudent } from './lib/api'
-import type { PredictionRequest, PredictionResponse, StudentRecord } from './types'
+import {
+  getAnalyticsSummary,
+  getHealth,
+  getModelInfo,
+  getStudent,
+  getStudentsPage,
+  predictStudent,
+} from './lib/api'
+import type {
+  AnalyticsSummary,
+  ModelInfo,
+  PredictionRequest,
+  PredictionResponse,
+  RiskCategory,
+  StudentRecord,
+  StudentSort,
+  StudentsPage,
+} from './types'
+
+type BackendMode = 'checking' | 'live'
 
 const navItems = [
   { label: 'Overview', path: '/', icon: LayoutDashboard },
@@ -51,21 +69,24 @@ const navItems = [
   { label: 'Model info', path: '/model-info', icon: BrainCircuit },
 ]
 
-const riskPalette = {
+const riskPalette: Record<RiskCategory, string> = {
   Stable: '#60a5fa',
   'Slow Decline': '#a78bfa',
   'Fast Collapse': '#f97316',
 }
 
-const trendSeries = [
-  { name: 'Week 1', risk: 35 },
-  { name: 'Week 2', risk: 42 },
-  { name: 'Week 3', risk: 55 },
-  { name: 'Week 4', risk: 48 },
-  { name: 'Week 5', risk: 61 },
-  { name: 'Week 6', risk: 73 },
-  { name: 'Week 7', risk: 79 },
+const sortOptions: { value: StudentSort; label: string }[] = [
+  { value: 'risk_desc', label: 'Sort by risk (high to low)' },
+  { value: 'risk_asc', label: 'Sort by risk (low to high)' },
+  { value: 'score_asc', label: 'Sort by score (low to high)' },
+  { value: 'student_id', label: 'Sort by student ID' },
 ]
+
+const DIRECTORY_PAGE_SIZE = 50
+// Weeks with fewer observations than this are hidden from the trend chart:
+// averages over a handful of rows are not reliable.
+const TREND_MIN_ROWS = 100
+const BACKEND_RETRY_MS = 5000
 
 const defaultPrediction: PredictionRequest = {
   student_id: 6516,
@@ -79,6 +100,120 @@ const defaultPrediction: PredictionRequest = {
   click_decay: -37,
 }
 
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : 'Something went wrong. Please try again.'
+}
+
+// The dataset has no student names, so students are labelled by their ID.
+function studentLabel(studentId: number): string {
+  return `Student ${studentId}`
+}
+
+function formatCount(value: number | undefined | null): string {
+  return value === undefined || value === null ? '—' : value.toLocaleString()
+}
+
+// ---------------------------------------------------------------------------
+// Data-loading helpers
+// ---------------------------------------------------------------------------
+
+interface AsyncState<T> {
+  data: T | null
+  loading: boolean
+  error: string | null
+}
+
+/**
+ * Runs `loader` when the page mounts and whenever `deps` change. While `enabled`
+ * is false (backend not ready) it stays in the loading state. Old requests are
+ * cancelled, and the previous data stays visible while a new request is running.
+ */
+function useAsync<T>(
+  loader: (signal: AbortSignal) => Promise<T>,
+  deps: readonly unknown[],
+  enabled = true,
+) {
+  const [state, setState] = useState<AsyncState<T>>({ data: null, loading: true, error: null })
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    if (!enabled) {
+      setState({ data: null, loading: true, error: null })
+      return () => controller.abort()
+    }
+
+    setState((current) => ({ data: current.data, loading: true, error: null }))
+
+    loader(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setState({ data, loading: false, error: null })
+        }
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setState({ data: null, loading: false, error: describeError(error) })
+        }
+      })
+
+    return () => controller.abort()
+    // The loader function is re-created on every render; `deps` says when to reload.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...deps, enabled, attempt])
+
+  return { ...state, retry: () => setAttempt((value) => value + 1) }
+}
+
+/** Checks /health, and keeps retrying every few seconds until the model is ready. */
+function useBackendStatus() {
+  const [mode, setMode] = useState<BackendMode>('checking')
+  const [message, setMessage] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    let timer: number | undefined
+    const controller = new AbortController()
+
+    const check = async () => {
+      try {
+        const health = await getHealth(controller.signal)
+        if (!active) return
+
+        if (health.status === 'ok' && health.model_loaded) {
+          setMode('live')
+          setMessage(null)
+          return
+        }
+
+        setMode('checking')
+        setMessage(
+          health.model_error
+            ? `The API is running, but the prediction model is not available (${health.model_error}). Check the backend log.`
+            : 'The API is running, but the prediction model is not ready yet.',
+        )
+      } catch (error) {
+        if (!active) return
+        setMode('checking')
+        setMessage(describeError(error))
+      }
+
+      timer = window.setTimeout(() => void check(), BACKEND_RETRY_MS)
+    }
+
+    void check()
+
+    return () => {
+      active = false
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [])
+
+  return { mode, message }
+}
+
 function App() {
   return (
     <BrowserRouter>
@@ -88,68 +223,8 @@ function App() {
 }
 
 function AppShell() {
-  const [students, setStudents] = useState<StudentRecord[]>([])
-  const [backendMode, setBackendMode] = useState<'checking' | 'live'>('checking')
+  const { mode: backendMode, message: backendMessage } = useBackendStatus()
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let active = true
-
-    const load = async () => {
-      try {
-        const health = await getHealth()
-        if (!active) {
-          return
-        }
-
-        if (health.status === 'ok' && health.model_loaded) {
-          const list = await getStudents()
-          const converted = list.map((student) => ({
-            ...student,
-            name: `Student ${student.student_id}`,
-            cohort: 'Live cohort data',
-            mean_score: 70,
-            deadline_miss_rate: student.dropout_risk,
-            submission_count: 5,
-            total_clicks: 320,
-            active_days: 5,
-            resource_diversity: 6,
-            click_decay: -20,
-            last_week: 7,
-          }))
-          setStudents(converted)
-          setBackendMode('live')
-          setError(null)
-        } else {
-          setStudents([])
-          setBackendMode('checking')
-          setError('Live model backend is not ready yet. Start the Python API service before refreshing the app.')
-        }
-      } catch (loadError) {
-        if (!active) return
-        setStudents([])
-        setBackendMode('checking')
-        setError(
-          loadError instanceof Error
-            ? `Backend endpoint unavailable: ${loadError.message}. Start the FastAPI service on http://localhost:8000.`
-            : 'Backend endpoint unavailable. Start the FastAPI service on http://localhost:8000.',
-        )
-      } finally {
-        if (active) {
-          setLoading(false)
-        }
-      }
-    }
-
-    void load()
-
-    return () => {
-      active = false
-    }
-  }, [])
-
   const location = useLocation()
 
   return (
@@ -194,7 +269,7 @@ function AppShell() {
               Model status
             </div>
             <div className="text-sm text-slate-200">
-            {backendMode === 'live' ? 'Live backend connected' : 'Checking connection'}
+              {backendMode === 'live' ? 'Live backend connected' : 'Checking connection'}
             </div>
           </div>
         </aside>
@@ -255,11 +330,11 @@ function AppShell() {
           </header>
 
           <main className="flex-1 px-4 py-5 sm:px-6 lg:px-8">
-            {error && (
+            {backendMessage && (
               <div className="mb-6 rounded-2xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
                 <div className="flex items-start gap-3">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{error}</span>
+                  <span>{backendMessage} This page keeps checking automatically.</span>
                 </div>
               </div>
             )}
@@ -273,13 +348,13 @@ function AppShell() {
                 transition={{ duration: 0.22 }}
               >
                 <Routes>
-                  <Route path="/" element={<OverviewPage students={students} loading={loading} backendMode={backendMode} />} />
-                  <Route path="/directory" element={<DirectoryPage students={students} loading={loading} />} />
-                  <Route path="/student/:studentId" element={<StudentDetailPage students={students} />} />
+                  <Route path="/" element={<OverviewPage backendMode={backendMode} />} />
+                  <Route path="/directory" element={<DirectoryPage backendMode={backendMode} />} />
+                  <Route path="/student/:studentId" element={<StudentDetailPage backendMode={backendMode} />} />
                   <Route path="/prediction" element={<PredictionPage backendMode={backendMode} />} />
-                  <Route path="/analytics" element={<AnalyticsPage students={students} />} />
-                  <Route path="/intervention" element={<InterventionPage students={students} />} />
-                  <Route path="/model-info" element={<ModelInfoPage />} />
+                  <Route path="/analytics" element={<AnalyticsPage backendMode={backendMode} />} />
+                  <Route path="/intervention" element={<InterventionPage backendMode={backendMode} />} />
+                  <Route path="/model-info" element={<ModelInfoPage backendMode={backendMode} />} />
                 </Routes>
               </motion.div>
             </AnimatePresence>
@@ -290,26 +365,40 @@ function AppShell() {
   )
 }
 
-function OverviewPage({ students, loading, backendMode }: { students: StudentRecord[]; loading: boolean; backendMode: 'checking' | 'live' }) {
-  const elevated = students.filter((student) => student.dropout_risk >= 0.55).length
-  const declining = students.filter((student) => student.mean_score < 65).length
-  const attention = students.filter((student) => ['Slow Decline', 'Fast Collapse'].includes(student.drift_category)).length
+function OverviewPage({ backendMode }: { backendMode: BackendMode }) {
+  const ready = backendMode === 'live'
+  const summary = useAsync<AnalyticsSummary>((signal) => getAnalyticsSummary(signal), [], ready)
+  const queue = useAsync<StudentsPage>(
+    (signal) => getStudentsPage({ limit: 4, sort: 'risk_desc' }, signal),
+    [],
+    ready,
+  )
 
-  const distribution = useMemo(() => {
-    const counts = {
-      Stable: 0,
-      'Slow Decline': 0,
-      'Fast Collapse': 0,
-    }
+  const students = summary.data?.students ?? null
+  const summaryLoading = summary.loading && !summary.data
 
-    students.forEach((student) => {
-      counts[student.drift_category] += 1
-    })
+  const distribution = useMemo(
+    () =>
+      (Object.keys(riskPalette) as RiskCategory[]).map((name) => ({
+        name,
+        value: students?.by_drift_category[name] ?? 0,
+        fill: riskPalette[name],
+      })),
+    [students],
+  )
 
-    return Object.entries(counts).map(([name, value]) => ({ name, value, fill: riskPalette[name as keyof typeof riskPalette] }))
-  }, [students])
+  const trendData = useMemo(
+    () =>
+      (summary.data?.weekly_trend ?? [])
+        .filter((point) => point.rows >= TREND_MIN_ROWS)
+        .map((point) => ({ name: `W${point.week}`, drift: point.avg_total_drift })),
+    [summary.data],
+  )
 
-  const topStudents = [...students].sort((a, b) => b.dropout_risk - a.dropout_risk).slice(0, 4)
+  const attention = students
+    ? students.by_drift_category['Slow Decline'] + students.by_drift_category['Fast Collapse']
+    : undefined
+  const topStudents = queue.data?.items ?? []
 
   return (
     <div className="space-y-6">
@@ -320,14 +409,23 @@ function OverviewPage({ students, loading, backendMode }: { students: StudentRec
 
       <div className="mb-4 flex items-center gap-2 text-xs uppercase tracking-[0.3em] text-blue-200/75">
         <Sparkles className="h-3.5 w-3.5" />
-        {backendMode === 'live' ? 'Live behaviour signals' : 'Loading live cohort'}
+        {ready ? 'Live behaviour signals' : 'Loading live cohort'}
       </div>
 
+      {summary.error && <InlineError message={summary.error} onRetry={summary.retry} />}
+      {summary.data && !students && (
+        <InlineError message="Student risk scores are not available, so only dataset statistics can be shown." />
+      )}
+
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <MetricCard label="Students monitored" value={students.length.toString()} helper="Current cohort" />
-        <MetricCard label="Elevated risk" value={elevated.toString()} helper="Risk >= 55%" tone="amber" />
-        <MetricCard label="Academic decline" value={declining.toString()} helper="Scores below 65" tone="violet" />
-        <MetricCard label="Needs early intervention" value={attention.toString()} helper="Slow decline and collapse" tone="orange" />
+        <MetricCard
+          label="Students monitored"
+          value={formatCount(students?.total ?? summary.data?.dataset.unique_students)}
+          helper="Current cohort"
+        />
+        <MetricCard label="Elevated risk" value={formatCount(students?.signal_counts.risk_ge_0_55)} helper="Risk >= 55%" tone="amber" />
+        <MetricCard label="Academic decline" value={formatCount(students?.signal_counts.mean_score_below_65)} helper="Scores below 65" tone="violet" />
+        <MetricCard label="Needs early intervention" value={formatCount(attention)} helper="Slow decline and collapse" tone="orange" />
       </div>
 
       <div className="grid gap-6 xl:grid-cols-[1.15fr_0.85fr]">
@@ -343,8 +441,8 @@ function OverviewPage({ students, loading, backendMode }: { students: StudentRec
           </div>
 
           <div className="h-72">
-            {loading ? (
-              <Skeleton />
+            {summaryLoading ? (
+              <Skeleton className="h-full" />
             ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
@@ -364,6 +462,7 @@ function OverviewPage({ students, loading, backendMode }: { students: StudentRec
               <div key={item.name} className="flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-sm text-slate-200">
                 <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: item.fill }} />
                 {item.name}
+                <span className="text-slate-400">{students ? item.value.toLocaleString() : ''}</span>
               </div>
             ))}
           </div>
@@ -372,22 +471,29 @@ function OverviewPage({ students, loading, backendMode }: { students: StudentRec
         <Panel>
           <p className="text-xs uppercase tracking-[0.26em] text-slate-400">Engagement</p>
           <h2 className="mt-2 text-xl font-semibold text-white">Weekly behaviour trend</h2>
+          <p className="mt-1 text-xs text-slate-400">
+            Average drift score per week from the dataset (not model output). Weeks with fewer than {TREND_MIN_ROWS} observations are hidden.
+          </p>
           <div className="mt-5 h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={trendSeries}>
-                <defs>
-                  <linearGradient id="trendFill" x1="0" x2="0" y1="0" y2="1">
-                    <stop offset="0%" stopColor="#60a5fa" stopOpacity={0.5} />
-                    <stop offset="100%" stopColor="#60a5fa" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid stroke="rgba(148,163,184,0.18)" strokeDasharray="4 4" />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#cbd5e1', fontSize: 12 }} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fill: '#cbd5e1', fontSize: 12 }} />
-                <Tooltip formatter={(value) => [`${value}%`, 'Risk index']} />
-                <Area type="monotone" dataKey="risk" stroke="#60a5fa" strokeWidth={3} fill="url(#trendFill)" />
-              </AreaChart>
-            </ResponsiveContainer>
+            {summaryLoading ? (
+              <Skeleton className="h-full" />
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={trendData}>
+                  <defs>
+                    <linearGradient id="trendFill" x1="0" x2="0" y1="0" y2="1">
+                      <stop offset="0%" stopColor="#60a5fa" stopOpacity={0.5} />
+                      <stop offset="100%" stopColor="#60a5fa" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid stroke="rgba(148,163,184,0.18)" strokeDasharray="4 4" />
+                  <XAxis dataKey="name" axisLine={false} tickLine={false} interval="preserveStartEnd" minTickGap={14} tick={{ fill: '#cbd5e1', fontSize: 12 }} />
+                  <YAxis axisLine={false} tickLine={false} tick={{ fill: '#cbd5e1', fontSize: 12 }} />
+                  <Tooltip formatter={(value) => [Number(value).toFixed(1), 'Avg drift score']} />
+                  <Area type="monotone" dataKey="drift" stroke="#60a5fa" strokeWidth={3} fill="url(#trendFill)" />
+                </AreaChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </Panel>
       </div>
@@ -403,54 +509,82 @@ function OverviewPage({ students, loading, backendMode }: { students: StudentRec
           </NavLink>
         </div>
 
-        <div className="space-y-3">
-          {topStudents.map((student) => (
-            <div
-              key={student.student_id}
-              className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-slate-950/50 p-3 sm:flex-row sm:items-center sm:justify-between"
-            >
-              <div>
-                <div className="font-medium text-white">{student.name}</div>
-                <div className="text-sm text-slate-400">{student.cohort}</div>
-              </div>
-              <div className="flex items-center gap-3">
-                <span className="rounded-full border border-white/10 bg-white/5 px-2 py-1 text-xs text-slate-200">
-                  {student.drift_category}
-                </span>
-                <span className="text-lg font-semibold text-white">{formatPercentage(student.dropout_risk)}</span>
-              </div>
-            </div>
-          ))}
-        </div>
+        {queue.error ? (
+          <InlineError message={queue.error} onRetry={queue.retry} />
+        ) : queue.loading && !queue.data ? (
+          <Skeleton className="h-40" />
+        ) : (
+          <div className="space-y-3">
+            {topStudents.map((student) => (
+              <NavLink
+                key={student.student_id}
+                to={`/student/${student.student_id}`}
+                className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-slate-950/50 p-3 transition hover:border-blue-400/40 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div>
+                  <div className="font-medium text-white">{studentLabel(student.student_id)}</div>
+                  <div className="text-sm text-slate-400">
+                    Latest week {student.last_week} · {student.intervention}
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="rounded-full border border-white/10 bg-white/5 px-2 py-1 text-xs text-slate-200">
+                    {student.drift_category}
+                  </span>
+                  <span className="text-lg font-semibold text-white">{formatPercentage(student.dropout_risk)}</span>
+                </div>
+              </NavLink>
+            ))}
+          </div>
+        )}
       </Panel>
     </div>
   )
 }
 
-function DirectoryPage({ students, loading }: { students: StudentRecord[]; loading: boolean }) {
+function DirectoryPage({ backendMode }: { backendMode: BackendMode }) {
+  const ready = backendMode === 'live'
   const [query, setQuery] = useState('')
-  const [category, setCategory] = useState('All')
-  const [sortKey, setSortKey] = useState<'risk' | 'score' | 'name'>('risk')
+  const [search, setSearch] = useState('')
+  const [category, setCategory] = useState<'All' | RiskCategory>('All')
+  const [sortKey, setSortKey] = useState<StudentSort>('risk_desc')
+  const [page, setPage] = useState(0)
 
-  const visibleStudents = useMemo(() => {
-    const filtered = students.filter((student) => {
-      const matchesQuery = `${student.student_id} ${student.name}`.toLowerCase().includes(query.toLowerCase())
-      const matchesCategory = category === 'All' || student.drift_category === category
-      return matchesQuery && matchesCategory
-    })
+  // Wait briefly after typing so the server is not asked on every keystroke.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearch(query.trim())
+      setPage(0)
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [query])
 
-    return [...filtered].sort((a, b) => {
-      if (sortKey === 'risk') return b.dropout_risk - a.dropout_risk
-      if (sortKey === 'score') return a.mean_score - b.mean_score
-      return a.name.localeCompare(b.name)
-    })
-  }, [category, query, sortKey, students])
+  const students = useAsync<StudentsPage>(
+    (signal) =>
+      getStudentsPage(
+        {
+          limit: DIRECTORY_PAGE_SIZE,
+          offset: page * DIRECTORY_PAGE_SIZE,
+          sort: sortKey,
+          drift_category: category === 'All' ? undefined : category,
+          search: search || undefined,
+        },
+        signal,
+      ),
+    [page, sortKey, category, search],
+    ready,
+  )
+
+  const items = students.data?.items ?? []
+  const total = students.data?.total ?? 0
+  const pageCount = Math.max(1, Math.ceil(total / DIRECTORY_PAGE_SIZE))
+  const pageStart = page * DIRECTORY_PAGE_SIZE
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Student directory"
-        description="Search the cohort by risk, academic signal, and student profile."
+        description="Search the cohort by risk, academic signal, and student ID."
       />
 
       <Panel>
@@ -460,8 +594,9 @@ function DirectoryPage({ students, loading }: { students: StudentRecord[]; loadi
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              aria-label="Search by student ID or name"
-              placeholder="Search by student ID or name"
+              aria-label="Search by student ID"
+              placeholder="Search by student ID"
+              inputMode="numeric"
               className="w-full rounded-xl border border-white/10 bg-slate-950/60 py-2.5 pl-9 pr-3 text-sm text-white outline-none transition focus:border-blue-400/60"
             />
           </label>
@@ -469,7 +604,10 @@ function DirectoryPage({ students, loading }: { students: StudentRecord[]; loadi
           <div className="flex flex-col gap-3 sm:flex-row">
             <select
               value={category}
-              onChange={(event) => setCategory(event.target.value)}
+              onChange={(event) => {
+                setCategory(event.target.value as 'All' | RiskCategory)
+                setPage(0)
+              }}
               aria-label="Filter by category"
               className="rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-sm text-white outline-none focus:border-blue-400/60"
             >
@@ -481,87 +619,130 @@ function DirectoryPage({ students, loading }: { students: StudentRecord[]; loadi
 
             <select
               value={sortKey}
-              onChange={(event) => setSortKey(event.target.value as 'risk' | 'score' | 'name')}
+              onChange={(event) => {
+                setSortKey(event.target.value as StudentSort)
+                setPage(0)
+              }}
               aria-label="Sort students"
               className="rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-sm text-white outline-none focus:border-blue-400/60"
             >
-              <option value="risk">Sort by risk</option>
-              <option value="score">Sort by score</option>
-              <option value="name">Sort by name</option>
+              {sortOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
             </select>
           </div>
         </div>
       </Panel>
 
       <Panel>
-        {loading ? (
+        {students.error ? (
+          <InlineError message={students.error} onRetry={students.retry} />
+        ) : students.loading && !students.data ? (
           <Skeleton className="h-72" />
-        ) : visibleStudents.length === 0 ? (
-          <EmptyState title="No students match the current filters" message="Try another search or choose a broader category." />
+        ) : items.length === 0 ? (
+          <EmptyState title="No students match the current filters" message="Try another student ID or choose a broader category." />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="min-w-full border-separate border-spacing-y-2 text-left">
-              <thead>
-                <tr className="text-xs uppercase tracking-[0.22em] text-slate-400">
-                  <th className="pb-3 pr-4">Student</th>
-                  <th className="pb-3 pr-4">Risk</th>
-                  <th className="pb-3 pr-4">Mean score</th>
-                  <th className="pb-3 pr-4">Category</th>
-                  <th className="pb-3 pr-4">Intervention</th>
-                  <th className="pb-3 pr-4 text-right">Profile</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleStudents.map((student) => (
-                  <tr key={student.student_id} className="rounded-2xl bg-slate-950/40 text-sm text-slate-200">
-                    <td className="rounded-l-2xl border border-white/10 border-r-0 px-4 py-3">
-                      <div className="font-medium text-white">{student.name}</div>
-                      <div className="text-xs text-slate-400">#{student.student_id}</div>
-                    </td>
-                    <td className="border border-white/10 border-l-0 border-r-0 px-4 py-3">
-                      {formatPercentage(student.dropout_risk)}
-                    </td>
-                    <td className="border border-white/10 border-l-0 border-r-0 px-4 py-3">{student.mean_score.toFixed(1)}%</td>
-                    <td className="border border-white/10 border-l-0 border-r-0 px-4 py-3">
-                      <span className="rounded-full border border-white/10 bg-white/5 px-2 py-1 text-xs text-slate-200">
-                        {student.drift_category}
-                      </span>
-                    </td>
-                    <td className="border border-white/10 border-l-0 border-r-0 px-4 py-3 text-slate-300">{student.intervention}</td>
-                    <td className="rounded-r-2xl border border-white/10 border-l-0 px-4 py-3 text-right">
-                      <NavLink to={`/student/${student.student_id}`} className="inline-flex items-center gap-2 text-blue-200 hover:text-white">
-                        View details <ChevronRight className="h-4 w-4" />
-                      </NavLink>
-                    </td>
+          <>
+            <div className={`overflow-x-auto transition-opacity ${students.loading ? 'opacity-60' : ''}`}>
+              <table className="min-w-full border-separate border-spacing-y-2 text-left">
+                <thead>
+                  <tr className="text-xs uppercase tracking-[0.22em] text-slate-400">
+                    <th className="pb-3 pr-4">Student</th>
+                    <th className="pb-3 pr-4">Risk</th>
+                    <th className="pb-3 pr-4">Mean score</th>
+                    <th className="pb-3 pr-4">Category</th>
+                    <th className="pb-3 pr-4">Intervention</th>
+                    <th className="pb-3 pr-4 text-right">Profile</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {items.map((student) => (
+                    <tr key={student.student_id} className="rounded-2xl bg-slate-950/40 text-sm text-slate-200">
+                      <td className="rounded-l-2xl border border-white/10 border-r-0 px-4 py-3">
+                        <div className="font-medium text-white">{studentLabel(student.student_id)}</div>
+                        <div className="text-xs text-slate-400">#{student.student_id}</div>
+                      </td>
+                      <td className="border border-white/10 border-l-0 border-r-0 px-4 py-3">
+                        {formatPercentage(student.dropout_risk)}
+                      </td>
+                      <td className="border border-white/10 border-l-0 border-r-0 px-4 py-3">{student.mean_score.toFixed(1)}%</td>
+                      <td className="border border-white/10 border-l-0 border-r-0 px-4 py-3">
+                        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-1 text-xs text-slate-200">
+                          {student.drift_category}
+                        </span>
+                      </td>
+                      <td className="border border-white/10 border-l-0 border-r-0 px-4 py-3 text-slate-300">{student.intervention}</td>
+                      <td className="rounded-r-2xl border border-white/10 border-l-0 px-4 py-3 text-right">
+                        <NavLink to={`/student/${student.student_id}`} className="inline-flex items-center gap-2 text-blue-200 hover:text-white">
+                          View details <ChevronRight className="h-4 w-4" />
+                        </NavLink>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="mt-4 flex flex-col gap-3 text-sm text-slate-300 sm:flex-row sm:items-center sm:justify-between">
+              <span>
+                Showing {(pageStart + 1).toLocaleString()}–{(pageStart + items.length).toLocaleString()} of {total.toLocaleString()} students
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPage((value) => Math.max(0, value - 1))}
+                  disabled={page === 0 || students.loading}
+                  className="rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2 text-sm text-white transition hover:border-blue-400/60 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                <span>
+                  Page {(page + 1).toLocaleString()} of {pageCount.toLocaleString()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPage((value) => value + 1)}
+                  disabled={page >= pageCount - 1 || students.loading}
+                  className="rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2 text-sm text-white transition hover:border-blue-400/60 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </>
         )}
       </Panel>
     </div>
   )
 }
 
-function StudentDetailPage({ students }: { students: StudentRecord[] }) {
+function StudentDetailPage({ backendMode }: { backendMode: BackendMode }) {
   const { studentId } = useParams()
-  const student = students.find((entry) => entry.student_id === Number(studentId))
+  const id = Number(studentId)
+  const validId = Number.isInteger(id) && id >= 1
+  const ready = backendMode === 'live'
+  const result = useAsync<StudentRecord>((signal) => getStudent(id, signal), [id], ready && validId)
 
+  if (!validId) {
+    return <EmptyState title="Student record unavailable" message="That student ID is not valid." />
+  }
+
+  if (result.error) {
+    return <EmptyState title="Student record unavailable" message={result.error} />
+  }
+
+  const student = result.data
   if (!student) {
-    return (
-      <EmptyState
-        title="Student record unavailable"
-        message="This student is not part of the current loaded cohort."
-      />
-    )
+    return <Skeleton className="h-96" />
   }
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title={student.name}
-        description={`${student.cohort} • Student ID ${student.student_id}`}
+        title={studentLabel(student.student_id)}
+        description={`Student ID ${student.student_id} • Latest week ${student.last_week}`}
       />
 
       <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
@@ -589,6 +770,9 @@ function StudentDetailPage({ students }: { students: StudentRecord[] }) {
               This risk estimate is intended to support educator review. It is an estimate, not a deterministic judgment about the student’s future outcome.
             </p>
             <p>
+              The dropout risk comes from the model. The drift category, drift score and intervention are rule-based and are not model predictions.
+            </p>
+            <p>
               The recommendation should be interpreted alongside the student’s academic context and advising relationship.
             </p>
           </div>
@@ -609,10 +793,11 @@ function StudentDetailPage({ students }: { students: StudentRecord[] }) {
         <Panel>
           <p className="text-xs uppercase tracking-[0.28em] text-slate-400">Learning activity</p>
           <div className="mt-4 space-y-3 text-sm text-slate-300">
-            <MetricRow label="Weekly clicks" value={student.total_clicks.toString()} />
-            <MetricRow label="Click decay" value={`${student.click_decay}`} />
-            <MetricRow label="Last week" value={`Week ${student.last_week}`} />
+            <MetricRow label="Weekly clicks" value={student.total_clicks.toLocaleString()} />
+            <MetricRow label="Click decay" value={student.click_decay.toLocaleString()} />
+            <MetricRow label="Latest week" value={`Week ${student.last_week}`} />
             <MetricRow label="Deadline miss rate" value={student.deadline_miss_rate.toFixed(2)} />
+            <MetricRow label="Drift score (rule-based)" value={student.total_drift.toFixed(1)} />
           </div>
         </Panel>
 
@@ -632,7 +817,7 @@ function StudentDetailPage({ students }: { students: StudentRecord[] }) {
   )
 }
 
-function PredictionPage({ backendMode }: { backendMode: 'checking' | 'live' }) {
+function PredictionPage({ backendMode }: { backendMode: BackendMode }) {
   const [formData, setFormData] = useState<PredictionRequest>(defaultPrediction)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [result, setResult] = useState<PredictionResponse | null>(null)
@@ -750,6 +935,9 @@ function PredictionPage({ backendMode }: { backendMode: 'checking' | 'live' }) {
                 <div className="font-medium text-white">Intervention guidance</div>
                 <div className="mt-2">{result.intervention}</div>
               </div>
+              <div className="text-xs text-slate-400">
+                Dropout risk and the at-risk flag come from the model. Drift category and drift score ({result.total_drift.toFixed(1)}) are rule-based.
+              </div>
             </div>
           ) : (
             <div className="mt-6 rounded-2xl border border-dashed border-white/10 bg-slate-900/50 p-6 text-sm text-slate-300">
@@ -764,14 +952,21 @@ function PredictionPage({ backendMode }: { backendMode: 'checking' | 'live' }) {
   )
 }
 
-function AnalyticsPage({ students }: { students: StudentRecord[] }) {
+function AnalyticsPage({ backendMode }: { backendMode: BackendMode }) {
+  const ready = backendMode === 'live'
+  const summary = useAsync<AnalyticsSummary>((signal) => getAnalyticsSummary(signal), [], ready)
+
+  const students = summary.data?.students ?? null
+  const dataset = summary.data?.dataset
+  const quality = summary.data?.data_quality
+
   const distribution = useMemo(
     () =>
-      Object.entries({
-        Stable: students.filter((student) => student.drift_category === 'Stable').length,
-        'Slow Decline': students.filter((student) => student.drift_category === 'Slow Decline').length,
-        'Fast Collapse': students.filter((student) => student.drift_category === 'Fast Collapse').length,
-      }).map(([name, value]) => ({ name, value, fill: riskPalette[name as keyof typeof riskPalette] })),
+      (Object.keys(riskPalette) as RiskCategory[]).map((name) => ({
+        name,
+        value: students?.by_drift_category[name] ?? 0,
+        fill: riskPalette[name],
+      })),
     [students],
   )
 
@@ -782,21 +977,30 @@ function AnalyticsPage({ students }: { students: StudentRecord[] }) {
         description="Academic drift and engagement signals mapped into the current MABD implementation."
       />
 
+      {summary.error && <InlineError message={summary.error} onRetry={summary.retry} />}
+
       <div className="grid gap-6 xl:grid-cols-[1fr_1fr]">
         <Panel>
           <p className="text-xs uppercase tracking-[0.26em] text-slate-400">Risk category breakdown</p>
           <div className="mt-5 h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie data={distribution} dataKey="value" outerRadius={86} innerRadius={48} paddingAngle={4}>
-                  {distribution.map((entry) => (
-                    <Cell key={entry.name} fill={entry.fill} />
-                  ))}
-                </Pie>
-                <Tooltip />
-              </PieChart>
-            </ResponsiveContainer>
+            {summary.loading && !summary.data ? (
+              <Skeleton className="h-full" />
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie data={distribution} dataKey="value" outerRadius={86} innerRadius={48} paddingAngle={4}>
+                    {distribution.map((entry) => (
+                      <Cell key={entry.name} fill={entry.fill} />
+                    ))}
+                  </Pie>
+                  <Tooltip />
+                </PieChart>
+              </ResponsiveContainer>
+            )}
           </div>
+          <p className="mt-3 text-xs text-slate-400">
+            Categories are rule-based (drift score thresholds), not model predictions.
+          </p>
         </Panel>
 
         <Panel>
@@ -809,25 +1013,53 @@ function AnalyticsPage({ students }: { students: StudentRecord[] }) {
           </div>
         </Panel>
       </div>
+
+      {dataset && quality && (
+        <Panel>
+          <p className="text-xs uppercase tracking-[0.26em] text-slate-400">Dataset statistics (not model metrics)</p>
+          <div className="mt-4 grid gap-6 lg:grid-cols-2">
+            <div className="space-y-3 text-sm text-slate-300">
+              <MetricRow label="Rows in dataset" value={formatCount(dataset.rows)} />
+              <MetricRow label="Unique students" value={formatCount(dataset.unique_students)} />
+              <MetricRow label="Weeks covered" value={`${dataset.week_min} to ${dataset.week_max}`} />
+              <MetricRow
+                label="Dropout label share of rows"
+                value={dataset.dropout_label_share_of_rows === null ? '—' : `${(dataset.dropout_label_share_of_rows * 100).toFixed(1)}%`}
+              />
+            </div>
+            <div className="space-y-3 text-sm text-slate-300">
+              <MetricRow label="Duplicate student/week rows" value={formatCount(quality.duplicate_student_week_rows)} />
+              <MetricRow label="Students with conflicting labels" value={formatCount(quality.students_with_conflicting_labels)} />
+              <MetricRow label="Students with several latest-week rows" value={formatCount(quality.students_with_multiple_rows_at_latest_week)} />
+              <MetricRow label="…whose rows differ in features" value={formatCount(quality.students_whose_latest_week_rows_differ_in_features)} />
+            </div>
+          </div>
+          <p className="mt-4 text-xs text-slate-400">{quality.note}</p>
+        </Panel>
+      )}
     </div>
   )
 }
 
-function InterventionPage({ students }: { students: StudentRecord[] }) {
+function InterventionPage({ backendMode }: { backendMode: BackendMode }) {
+  const ready = backendMode === 'live'
+  const summary = useAsync<AnalyticsSummary>((signal) => getAnalyticsSummary(signal), [], ready)
+  const counts = summary.data?.students?.signal_counts
+
   const actions = [
     {
       title: 'Academic tutoring',
-      count: students.filter((student) => student.mean_score < 65).length,
+      count: counts?.mean_score_below_65,
       detail: 'Students with score pressure should receive a structured support plan and milestone tracking.',
     },
     {
       title: 'Instructor follow-up',
-      count: students.filter((student) => student.dropout_risk > 0.7).length,
+      count: counts?.risk_gt_0_70,
       detail: 'Immediate review should focus on high-risk students with strong behavioural decline.',
     },
     {
       title: 'Engagement support',
-      count: students.filter((student) => student.total_clicks < 220).length,
+      count: counts?.total_clicks_below_220,
       detail: 'Students with lower resource interaction benefit from mentoring and activity nudges.',
     },
   ]
@@ -839,55 +1071,122 @@ function InterventionPage({ students }: { students: StudentRecord[] }) {
         description="Educator-focused recommendations based on the current application logic and available risk signals."
       />
 
+      {summary.error && <InlineError message={summary.error} onRetry={summary.retry} />}
+
       <div className="grid gap-4 md:grid-cols-3">
         {actions.map((action) => (
           <Panel key={action.title}>
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-medium text-white">{action.title}</h3>
-              <span className="rounded-full border border-blue-500/20 bg-blue-500/10 px-2 py-1 text-xs text-blue-200">{action.count}</span>
+              <span className="rounded-full border border-blue-500/20 bg-blue-500/10 px-2 py-1 text-xs text-blue-200">
+                {formatCount(action.count)}
+              </span>
             </div>
             <p className="mt-4 text-sm leading-6 text-slate-300">{action.detail}</p>
           </Panel>
         ))}
       </div>
+
+      <p className="text-xs text-slate-400">
+        Counts use the dashboard’s display thresholds (score below 65, risk above 70%, clicks below 220) over each student’s latest week.
+      </p>
     </div>
   )
 }
 
-function ModelInfoPage() {
+function ModelInfoPage({ backendMode }: { backendMode: BackendMode }) {
+  // Works even when the model is unavailable: the API still reports why.
+  const info = useAsync<ModelInfo>((signal) => getModelInfo(signal), [backendMode])
+  const data = info.data
+  const reference = data?.metrics.unverified_reference_results
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Model information and transparency"
-        description="The current repository exposes a random forest model and feature names, but no runtime metadata endpoint."
+        description="Details reported by the running API. Values that are not available are marked as such; nothing here is invented."
       />
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Panel>
-          <p className="text-xs uppercase tracking-[0.26em] text-slate-400">Implemented model</p>
-          <div className="mt-4 space-y-3 text-sm text-slate-300">
-            <MetricRow label="Model type" value="RandomForestClassifier" />
-            <MetricRow label="Primary target" value="Binary dropout label generated from the final_result field" />
-            <MetricRow label="Risk signal" value="Probability of dropout from the model’s predict_proba output" />
-          </div>
-        </Panel>
+      {info.error && <InlineError message={info.error} onRetry={info.retry} />}
+      {info.loading && !data && <Skeleton className="h-64" />}
 
-        <Panel>
-          <p className="text-xs uppercase tracking-[0.26em] text-slate-400">Available feature inputs</p>
-          <div className="mt-4 space-y-3 text-sm text-slate-300">
-            <MetricRow label="Academic" value="week, mean_score, deadline_miss_rate, submission_count" />
-            <MetricRow label="Behaviour" value="total_clicks, active_days, resource_diversity, click_decay" />
-            <MetricRow label="Reporting" value="drift_category and intervention are derived from the backend logic" />
-          </div>
-        </Panel>
-      </div>
+      {data && (
+        <>
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Panel>
+              <p className="text-xs uppercase tracking-[0.26em] text-slate-400">Loaded model</p>
+              <div className="mt-4 space-y-3 text-sm text-slate-300">
+                <MetricRow label="Status" value={data.model_available ? 'Available' : `Unavailable (${data.model_error ?? 'unknown'})`} />
+                {data.model && (
+                  <>
+                    <MetricRow label="Model type" value={data.model.model_type} />
+                    <MetricRow label="Trees" value={formatCount(data.model.n_estimators)} />
+                    <MetricRow label="Input features" value={data.model.n_features.toString()} />
+                    <MetricRow label="Model file" value={`${data.model.model_file_name} (${data.model.model_file_size_mb} MB)`} />
+                  </>
+                )}
+                <MetricRow label="Target" value={data.dataset_label_definition} />
+              </div>
+            </Panel>
 
-      <Panel>
-        <p className="text-xs uppercase tracking-[0.26em] text-slate-400">Current limitation</p>
-        <p className="mt-4 text-sm leading-6 text-slate-300">
-          The repository does not currently expose a dedicated model metadata endpoint, evaluation summary, or version service. The frontend therefore presents the model details that are visible in the backend code and does not invent accuracy, AUC, or model-version claims.
-        </p>
-      </Panel>
+            <Panel>
+              <p className="text-xs uppercase tracking-[0.26em] text-slate-400">Feature inputs and runtime</p>
+              <div className="mt-4 space-y-3 text-sm text-slate-300">
+                <MetricRow label="Features" value={data.model ? data.model.feature_names.join(', ') : '—'} />
+                <MetricRow label="Python" value={data.runtime.python} />
+                <MetricRow label="scikit-learn" value={data.runtime.scikit_learn} />
+                <MetricRow label="NumPy" value={data.runtime.numpy} />
+                <MetricRow label="pandas" value={data.runtime.pandas} />
+              </div>
+            </Panel>
+          </div>
+
+          {data.model && data.model.load_warnings.length > 0 && (
+            <Panel>
+              <p className="text-xs uppercase tracking-[0.26em] text-slate-400">Warnings while loading the model</p>
+              <ul className="mt-4 list-disc space-y-2 pl-5 text-sm text-amber-100">
+                {data.model.load_warnings.map((warning) => (
+                  <li key={warning}>{warning}</li>
+                ))}
+              </ul>
+            </Panel>
+          )}
+
+          <Panel>
+            <p className="text-xs uppercase tracking-[0.26em] text-slate-400">Evaluation metrics</p>
+            <div className="mt-4 space-y-3 text-sm leading-6 text-slate-300">
+              <p>
+                <span className="text-white">Saved model:</span> {data.metrics.saved_model_metrics.status}. {data.metrics.saved_model_metrics.detail}
+              </p>
+              {reference && (
+                <div className="rounded-2xl border border-amber-500/25 bg-amber-500/10 p-4">
+                  <div className="font-medium text-amber-100">Unverified reference results</div>
+                  <p className="mt-1 text-slate-300">{reference.warning}</p>
+                  <p className="mt-1 text-xs text-slate-400">Source: {reference.source_file}</p>
+                  <div className="mt-3 space-y-2">
+                    {reference.results ? (
+                      reference.results.map((row) => (
+                        <MetricRow key={row.model} label={row.model} value={`AUC ${row.auc.toFixed(4)}`} />
+                      ))
+                    ) : (
+                      <p>No reference results file was found.</p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </Panel>
+
+          <Panel>
+            <p className="text-xs uppercase tracking-[0.26em] text-slate-400">Known limitations</p>
+            <ul className="mt-4 list-disc space-y-2 pl-5 text-sm leading-6 text-slate-300">
+              {data.known_limitations.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </Panel>
+        </>
+      )}
     </div>
   )
 }
@@ -988,13 +1287,32 @@ function RiskPill({ category }: { category: string }) {
     <span
       className="inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium"
       style={{
-        borderColor: `${riskPalette[category as keyof typeof riskPalette]}55`,
-        backgroundColor: `${riskPalette[category as keyof typeof riskPalette]}15`,
+        borderColor: `${riskPalette[category as RiskCategory]}55`,
+        backgroundColor: `${riskPalette[category as RiskCategory]}15`,
         color: '#e2e8f0',
       }}
     >
       {category}
     </span>
+  )
+}
+
+function InlineError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-100">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span>{message}</span>
+        {onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="rounded-lg border border-white/10 bg-white/5 px-3 py-1 text-xs text-slate-100 transition hover:bg-white/10"
+          >
+            Try again
+          </button>
+        )}
+      </div>
+    </div>
   )
 }
 

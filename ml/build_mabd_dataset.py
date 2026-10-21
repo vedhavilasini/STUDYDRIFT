@@ -1,12 +1,15 @@
+
 import pandas as pd
+
+from project_paths import DATA_DIR
 
 # -----------------------------------
 # LOAD DATASETS
 # -----------------------------------
 
-academic = pd.read_csv("data/academic_features.csv")
-interaction = pd.read_csv("data/interaction_features.csv")
-student_info = pd.read_csv("data/studentInfo.csv")
+academic = pd.read_csv(DATA_DIR / "academic_features.csv")
+interaction = pd.read_csv(DATA_DIR / "interaction_features.csv")
+student_info = pd.read_csv(DATA_DIR / "studentInfo.csv")
 
 # -----------------------------------
 # MERGE ACADEMIC + INTERACTION
@@ -29,7 +32,7 @@ print(mabd.head())
 # Keep only needed columns
 student_info = student_info[
     ["id_student", "final_result"]
-]
+].copy()
 
 # Create binary target
 student_info["dropout"] = (
@@ -67,7 +70,7 @@ print(mabd.shape)
 # -----------------------------------
 
 mabd.to_csv(
-    "data/mabd_final_dataset.csv",
+    DATA_DIR / "mabd_final_dataset.csv",
     index=False
 )
 

@@ -1,5 +1,7 @@
 import pandas as pd
 
+from project_paths import DATA_DIR
+
 from sklearn.model_selection import train_test_split
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -9,14 +11,18 @@ from sklearn.metrics import (
     roc_auc_score
 )
 
+
 # -----------------------------------
 # LOAD DATASET
 # -----------------------------------
 
-df = pd.read_csv("data/mabd_final_dataset.csv")
+df = pd.read_csv(
+    DATA_DIR / "mabd_final_dataset.csv"
+)
 
 print("\nDATASET PREVIEW")
 print(df.head())
+
 
 # -----------------------------------
 # FEATURES AND TARGET
@@ -28,6 +34,7 @@ X = df.drop(columns=["dropout"])
 X = X.drop(columns=["id_student"], errors="ignore")
 
 y = df["dropout"]
+
 
 # -----------------------------------
 # TRAIN TEST SPLIT
@@ -41,6 +48,7 @@ X_train, X_test, y_train, y_test = train_test_split(
     stratify=y
 )
 
+
 # -----------------------------------
 # TRAIN MODEL
 # -----------------------------------
@@ -49,6 +57,7 @@ model = LogisticRegression(max_iter=1000)
 
 model.fit(X_train, y_train)
 
+
 # -----------------------------------
 # PREDICTIONS
 # -----------------------------------
@@ -56,6 +65,7 @@ model.fit(X_train, y_train)
 y_pred = model.predict(X_test)
 
 y_prob = model.predict_proba(X_test)[:, 1]
+
 
 # -----------------------------------
 # EVALUATION

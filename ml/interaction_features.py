@@ -1,8 +1,11 @@
+
 import pandas as pd
 
+from project_paths import DATA_DIR
+
 # Load datasets
-student_vle = pd.read_csv("data/studentVle.csv")
-vle = pd.read_csv("data/vle.csv")
+student_vle = pd.read_csv(DATA_DIR / "studentVle.csv")
+vle = pd.read_csv(DATA_DIR / "vle.csv")
 
 # Merge VLE metadata
 merged = pd.merge(
@@ -121,7 +124,7 @@ print(interaction_features.head())
 
 # Save dataset
 interaction_features.to_csv(
-    "data/interaction_features.csv",
+    DATA_DIR / "interaction_features.csv",
     index=False
 )
 

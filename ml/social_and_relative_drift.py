@@ -1,11 +1,14 @@
 import pandas as pd
+from project_paths import DATA_DIR
+
 
 # -----------------------------------
 # LOAD DATASETS
 # -----------------------------------
 
-student_vle = pd.read_csv("data/studentVle.csv")
-vle = pd.read_csv("data/vle.csv")
+student_vle = pd.read_csv(DATA_DIR / "studentVle.csv")
+vle = pd.read_csv(DATA_DIR / "vle.csv")
+
 
 # -----------------------------------
 # MERGE DATA
@@ -19,6 +22,7 @@ merged = pd.merge(
 
 # Convert to week
 merged["week"] = merged["date"] // 7
+
 
 # -----------------------------------
 # SOCIAL DRIFT FEATURES
@@ -47,6 +51,7 @@ social_features.rename(
     columns={"sum_click": "social_interaction_count"},
     inplace=True
 )
+
 
 # -----------------------------------
 # SOCIAL DECAY
@@ -77,6 +82,7 @@ social_features.drop(
     inplace=True
 )
 
+
 # -----------------------------------
 # RELATIVE BEHAVIORAL DEVIATION
 # -----------------------------------
@@ -101,6 +107,7 @@ weekly_clicks["click_percentile"] = (
     .rank(pct=True)
 )
 
+
 # -----------------------------------
 # DISPLAY RESULTS
 # -----------------------------------
@@ -111,17 +118,18 @@ print(social_features.head())
 print("\nRELATIVE BEHAVIORAL FEATURES")
 print(weekly_clicks.head())
 
+
 # -----------------------------------
 # SAVE FILES
 # -----------------------------------
 
 social_features.to_csv(
-    "data/social_drift_features.csv",
+    DATA_DIR / "social_drift_features.csv",
     index=False
 )
 
 weekly_clicks.to_csv(
-    "data/enhanced_interaction_features.csv",
+    DATA_DIR / "enhanced_interaction_features.csv",
     index=False
 )
 

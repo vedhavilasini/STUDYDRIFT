@@ -1,11 +1,16 @@
 import pandas as pd
 import numpy as np
+from project_paths import DATA_DIR
+
 
 # -----------------------------------
 # LOAD DATASET
 # -----------------------------------
 
-df = pd.read_csv("data/mabd_final_dataset.csv")
+df = pd.read_csv(
+    DATA_DIR / "mabd_final_dataset.csv"
+)
+
 
 # -----------------------------------
 # CREATE TOTAL DRIFT SCORE
@@ -18,6 +23,7 @@ df["total_drift"] = (
     + (100 - df["mean_score"])
 )
 
+
 # -----------------------------------
 # SORT FOR TEMPORAL ANALYSIS
 # -----------------------------------
@@ -25,6 +31,7 @@ df["total_drift"] = (
 df = df.sort_values(
     by=["id_student", "week"]
 )
+
 
 # -----------------------------------
 # DRIFT VELOCITY
@@ -40,6 +47,7 @@ df["drift_velocity"] = (
         ).mean()
     )
 )
+
 
 # -----------------------------------
 # RECOVERY DETECTION
@@ -61,6 +69,7 @@ df["recovery_detected"] = (
     df["recovery_detected"]
     .fillna(0)
 )
+
 
 # -----------------------------------
 # DRIFT TAXONOMY
@@ -97,11 +106,13 @@ df["drift_category"] = np.select(
     default="Slow Decline"
 )
 
+
 # -----------------------------------
 # DISPLAY RESULTS
 # -----------------------------------
 
 print("\nTEMPORAL DRIFT ANALYSIS")
+
 print(
     df[
         [
@@ -115,12 +126,13 @@ print(
     ].head(20)
 )
 
+
 # -----------------------------------
 # SAVE RESULTS
 # -----------------------------------
 
 df.to_csv(
-    "data/temporal_drift_features.csv",
+    DATA_DIR / "temporal_drift_features.csv",
     index=False
 )
 

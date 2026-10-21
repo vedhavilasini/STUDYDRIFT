@@ -2,14 +2,17 @@ import pandas as pd
 import numpy as np
 
 from scipy.stats import chi2_contingency
+from project_paths import DATA_DIR
+
 
 # -----------------------------------
 # LOAD DATASET
 # -----------------------------------
 
 df = pd.read_csv(
-    "data/temporal_drift_features.csv"
+    DATA_DIR / "temporal_drift_features.csv"
 )
+
 
 # -----------------------------------
 # DEFINE DRIFT SCORES
@@ -27,6 +30,7 @@ df["interaction_drift"] = (
     + (10 - df["active_days"])
 )
 
+
 # -----------------------------------
 # HIGH / LOW THRESHOLDS
 # -----------------------------------
@@ -38,6 +42,7 @@ academic_threshold = (
 interaction_threshold = (
     df["interaction_drift"].median()
 )
+
 
 # -----------------------------------
 # DRIFT QUADRANTS
@@ -67,10 +72,12 @@ def assign_quadrant(row):
     else:
         return "Low Academic + Low Interaction"
 
+
 df["drift_quadrant"] = df.apply(
     assign_quadrant,
     axis=1
 )
+
 
 # -----------------------------------
 # CHI-SQUARE VALIDATION
@@ -98,6 +105,7 @@ else:
         "No statistically significant relationship found."
     )
 
+
 # -----------------------------------
 # INTERVENTION TAGGING
 # -----------------------------------
@@ -119,22 +127,26 @@ def assign_intervention(row):
 
     if quadrant == "Low Academic + High Interaction":
         return "Engagement Nudges"
+
     if "social_decay" in row.index:
         if row["social_decay"] > 20:
             return "Peer Discussion Encouragement"
 
     return "Regular Monitoring"
 
+
 df["intervention_tag"] = df.apply(
     assign_intervention,
     axis=1
 )
+
 
 # -----------------------------------
 # DISPLAY RESULTS
 # -----------------------------------
 
 print("\nDRIFT QUADRANT ANALYSIS")
+
 print(
     df[
         [
@@ -147,12 +159,13 @@ print(
     ].head(20)
 )
 
+
 # -----------------------------------
 # SAVE RESULTS
 # -----------------------------------
 
 df.to_csv(
-    "data/quadrant_analysis.csv",
+    DATA_DIR / "quadrant_analysis.csv",
     index=False
 )
 
@@ -163,7 +176,7 @@ df[
         "intervention_tag"
     ]
 ].to_csv(
-    "data/intervention_tags.csv",
+    DATA_DIR / "intervention_tags.csv",
     index=False
 )
 
