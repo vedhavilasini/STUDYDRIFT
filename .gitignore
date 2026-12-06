@@ -1,9 +1,12 @@
+
 venv/
-data/
-model/
+.venv/
 __pycache__/
 *.pyc
 .env
 *.png
-
-.venv/
+ml/data/*
+!ml/data/mabd_final_dataset.csv
+ml/model/*
+!ml/model/rf_deploy.pkl
+!ml/model/feature_names.pkl
